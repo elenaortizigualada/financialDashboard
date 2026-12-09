@@ -372,7 +372,7 @@ export default function FinancialDashboard() {
   const totalSpent = autonomosExpenseYear === autonomosYear
     ? autonomosExpenses.reduce((sum, expense) => sum + (expenseMonthIndex < 0 ? expense.total : expense.monthly[expenseMonthIndex] ?? 0), 0)
     : 0;
-  const irpfPending = autonomosTotals.billed * 0.109;
+  const irpfPending = autonomosTotals.billed * 0.209;
   const totalTaxes = autonomosTotals.irpf + irpfPending;
   const ebitdaBilled = autonomosTotals.billed - totalSpent - totalTaxes;
   const ebitdaCollected = autonomosTotals.paid - totalSpent;
@@ -592,12 +592,12 @@ export default function FinancialDashboard() {
             <article className="kpi autonomos-kpi autonomos-paid"><div className="kpi-label"><span>Total cobrado</span><TrendingUp size={17}/></div><strong>{money(autonomosTotals.paid)}</strong><small>Base de facturas pagadas · sin IRPF ni IVA</small></article>
             <article className="kpi autonomos-kpi autonomos-pending"><div className="kpi-label"><span>Pendiente de cobro</span><TrendingDown size={17}/></div><strong>{money(autonomosTotals.billed - autonomosTotals.paid)}</strong><small>Facturado menos cobrado</small></article>
             <article className="kpi autonomos-kpi autonomos-tax"><div className="kpi-label"><span>IRPF aplicado</span><BriefcaseBusiness size={17}/></div><strong>{money(autonomosTotals.irpf)}</strong><small>15% incluido en las facturas</small></article>
-            <article className="kpi autonomos-kpi autonomos-vat"><div className="kpi-label"><span>IRPF pendiente</span><TrendingDown size={17}/></div><strong>{money(irpfPending)}</strong><small>10,9% sobre lo facturado</small></article>
+            <article className="kpi autonomos-kpi autonomos-vat"><div className="kpi-label"><span>IRPF pendiente</span><TrendingDown size={17}/></div><strong>{money(irpfPending)}</strong><small>20,9% sobre lo facturado</small></article>
           </section>
           <div className="autonomos-section-heading"><span>GASTOS Y RESULTADO</span><small>Gastos, impuestos y EBITDA del periodo seleccionado</small></div>
           <section className="finance-kpis autonomos-kpis" aria-label="Gastos y resultado de autónomos">
             <article className="kpi autonomos-kpi autonomos-expense"><div className="kpi-label"><span>Total gastado</span><TrendingDown size={17}/></div><strong>{money(totalSpent)}</strong><small>Desde GASTOS DE</small></article>
-            <article className="kpi autonomos-kpi autonomos-tax"><div className="kpi-label"><span>Total impuestos</span><BriefcaseBusiness size={17}/></div><strong>{money(totalTaxes)}</strong><small>15% aplicado + 10,9% pendiente · sin IVA</small></article>
+            <article className="kpi autonomos-kpi autonomos-tax"><div className="kpi-label"><span>Total impuestos</span><BriefcaseBusiness size={17}/></div><strong>{money(totalTaxes)}</strong><small>15% aplicado + 20,9% pendiente · sin IVA</small></article>
             <article className="kpi autonomos-kpi autonomos-ebitda"><div className="kpi-label"><span>EBITDA facturado</span><ChartNoAxesCombined size={17}/></div><strong>{money(ebitdaBilled)}</strong><small>Facturado − IRPF − gastos</small></article>
             <article className="kpi autonomos-kpi autonomos-ebitda"><div className="kpi-label"><span>EBITDA cobrado</span><ChartNoAxesCombined size={17}/></div><strong>{money(ebitdaCollected)}</strong><small>Cobrado − gastos</small></article>
           </section>
