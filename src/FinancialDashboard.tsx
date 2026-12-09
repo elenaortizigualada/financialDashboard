@@ -54,15 +54,18 @@ function parseSpanishDate(value: string | number | boolean | undefined): string 
 }
 
 function parseExpenseSheet(table: (string | number | boolean)[][]): { year: number; rows: ExpenseRow[] } {
-  const headerIndex = table.findIndex(row => row.filter(cell => months.includes(normalizeHeader(cell))).length >= 2);
+  const isMonthHeader = (value: string, month: string) => new RegExp(`^${month}(?:\\s+\\d{4})?$`, 'i').test(value);
+  const headerIndex = table.findIndex(row => row.filter(cell => months.some(month => isMonthHeader(normalizeHeader(cell), month))).length >= 2 || row.some(cell => /^total\s+\d{4}$/i.test(normalizeHeader(cell))));
   if (headerIndex < 0) throw new Error('No encuentro la fila de meses en GASTOS DE.');
   const header = table[headerIndex].map(normalizeHeader);
-  const monthColumns = months.map(name => header.indexOf(name));
-  const totalColumn = header.findIndex(value => /^total(?:\s+\d{4})?$/.test(value));
+  const monthColumns = months.map(name => header.findIndex(value => isMonthHeader(value, name)));
+  const detectedTotalColumn = header.findIndex(value => /^total(?:\s+\d{4})?$/.test(value));
+  const totalColumn = detectedTotalColumn >= 0 ? detectedTotalColumn : header.length - 1;
   const totalHeader = totalColumn >= 0 ? header[totalColumn].match(/(\d{4})/) : null;
   const year = totalHeader ? Number(totalHeader[1]) : new Date().getFullYear();
   const rows = table.slice(headerIndex + 1).map(record => {
-    const label = String(record[0] ?? '').trim();
+    const firstMonthColumn = monthColumns.find(index => index >= 0) ?? record.length;
+    const label = String(record.find((cell, index) => index < firstMonthColumn && String(cell ?? '').trim()) ?? '').trim();
     const monthly = monthColumns.map(index => index >= 0 ? parseAmount(record[index]) : 0);
     const total = totalColumn >= 0 ? parseAmount(record[totalColumn]) : monthly.reduce((sum, value) => sum + value, 0);
     return { label, monthly, total };
@@ -375,7 +378,6 @@ export default function FinancialDashboard() {
   const irpfPending = autonomosTotals.billed * 0.209;
   const totalTaxes = autonomosTotals.irpf + irpfPending;
   const ebitdaBilled = autonomosTotals.billed - totalSpent - totalTaxes;
-  const ebitdaCollected = autonomosTotals.paid - totalSpent;
 
   const categoryNames = Array.from(new Set(Object.values(rowsByYear).flatMap(yearRows => yearRows.filter(item => item.type === 'expense').map(item => item.label))));
   const activeCategory = categoryNames.includes(selectedCategory) ? selectedCategory : categoryNames[0] ?? '';
@@ -433,12 +435,13 @@ export default function FinancialDashboard() {
       const parsed = parseInvoices(invoiceSheet[1]);
       setInvoices(parsed);
       setAutonomosLoaded(true);
-      const expenseSheet = tables.find(([name]) => normalizeHeader(name) === 'gastos de');
+      const expenseSheet = tables.find(([name, values]) => normalizeHeader(name) === 'gastos de' || values.some(row => row.some(cell => /cuota\s+autonomos|licencia\s+canva/i.test(normalizeHeader(cell)))));
       if (expenseSheet) {
         const expenses = parseExpenseSheet(expenseSheet[1]);
         setAutonomosExpenses(expenses.rows);
         setAutonomosExpenseYear(expenses.year);
-        autonomosMessage = `Facturas: ${invoiceSheet[0]} · ${parsed.length} registros · Gastos: ${expenseSheet[0]}`;
+        const expenseTotal = expenses.rows.reduce((sum, expense) => sum + expense.total, 0);
+        autonomosMessage = `Facturas: ${invoiceSheet[0]} · ${parsed.length} registros · Gastos: ${expenseSheet[0]} · ${money(expenseTotal)}`;
       } else {
         setAutonomosExpenses([]);
         autonomosMessage = `Facturas: ${invoiceSheet[0]} · ${parsed.length} registros · No encuentro GASTOS DE`;
@@ -482,7 +485,7 @@ export default function FinancialDashboard() {
       if (!invoiceSheet) throw new Error('No encuentro la pestaña con la tabla de facturas en la spreadsheet de autónomos.');
       const parsed = parseInvoices(invoiceSheet[1]);
       setInvoices(parsed); setAutonomosLoaded(true);
-      const expenseSheet = tables.find(([name]) => normalizeHeader(name) === 'gastos de');
+      const expenseSheet = tables.find(([name, values]) => normalizeHeader(name) === 'gastos de' || values.some(row => row.some(cell => /cuota\s+autonomos|licencia\s+canva/i.test(normalizeHeader(cell)))));
       if (expenseSheet) {
         const expenses = parseExpenseSheet(expenseSheet[1]);
         setAutonomosExpenses(expenses.rows);
@@ -492,7 +495,8 @@ export default function FinancialDashboard() {
       }
       const firstYear = Number(parsed[0]?.issueDate.slice(0, 4));
       if (Number.isFinite(firstYear)) setAutonomosYear(firstYear);
-      setStatus(`Actualizado desde ${invoiceSheet[0]} · ${parsed.length} facturas leídas${expenseSheet ? ' y GASTOS DE.' : '.'}`);
+      const expenseLabel = expenseSheet ? ` y ${expenseSheet[0]}` : '';
+      setStatus(`Actualizado desde ${invoiceSheet[0]} · ${parsed.length} facturas leídas${expenseLabel}.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'No se pudo leer la hoja de autónomos.');
     } finally { setLoading(false); }
@@ -599,7 +603,6 @@ export default function FinancialDashboard() {
             <article className="kpi autonomos-kpi autonomos-expense"><div className="kpi-label"><span>Total gastado</span><TrendingDown size={17}/></div><strong>{money(totalSpent)}</strong><small>Desde GASTOS DE</small></article>
             <article className="kpi autonomos-kpi autonomos-tax"><div className="kpi-label"><span>Total impuestos</span><BriefcaseBusiness size={17}/></div><strong>{money(totalTaxes)}</strong><small>15% aplicado + 20,9% pendiente · sin IVA</small></article>
             <article className="kpi autonomos-kpi autonomos-ebitda"><div className="kpi-label"><span>EBITDA facturado</span><ChartNoAxesCombined size={17}/></div><strong>{money(ebitdaBilled)}</strong><small>Facturado − IRPF − gastos</small></article>
-            <article className="kpi autonomos-kpi autonomos-ebitda"><div className="kpi-label"><span>EBITDA cobrado</span><ChartNoAxesCombined size={17}/></div><strong>{money(ebitdaCollected)}</strong><small>Cobrado − gastos</small></article>
           </section>
           <div className="autonomos-section-heading"><span>IVA</span><small>Situación del IVA de las facturas</small></div>
           <section className="finance-kpis autonomos-kpis" aria-label="IVA de autónomos">
@@ -609,7 +612,7 @@ export default function FinancialDashboard() {
           </section>
           <section className="finance-panel autonomos-table-panel">
             <div className="panel-title"><div><span className="overline">FACTURAS · {autonomosMonth === 'all' ? `AÑO ${autonomosYear}` : `${months[Number(autonomosMonth) - 1].toLocaleUpperCase('es')} ${autonomosYear}`}</span><h2>Detalle de facturas</h2></div><span className="row-count">{autonomosFiltered.length} registros</span></div>
-            <div className="detail-table-wrap"><table className="detail-table autonomos-table"><thead><tr><th>Cliente</th><th>Factura</th><th>Emisión</th><th className="amount-cell">Facturado</th><th className="amount-cell">IRPF</th><th className="amount-cell">IVA</th><th>Estado</th></tr></thead><tbody>{autonomosFiltered.slice().sort((a, b) => b.issueDate.localeCompare(a.issueDate)).map(invoice => <tr key={`${invoice.number}-${invoice.issueDate}`}><td><strong>{invoice.client}</strong><small>{invoice.clientId}</small></td><td>{invoice.number}</td><td>{new Date(`${invoice.issueDate}T12:00:00`).toLocaleDateString('es-ES')}</td><td className="amount-cell">{money(invoice.billed)}</td><td className="amount-cell">{money(invoice.irpf)}</td><td className="amount-cell">{money(invoice.iva)}</td><td><span className={`type-tag ${/pagad/i.test(invoice.invoiceStatus) ? 'income' : ''}`}>{invoice.invoiceStatus || 'Pendiente'}</span></td></tr>)}</tbody></table></div>
+            <div className="detail-table-wrap"><table className="detail-table autonomos-table"><thead><tr><th>Cliente</th><th>Factura</th><th>Emisión</th><th className="amount-cell">Facturado</th><th className="amount-cell">IRPF</th><th className="amount-cell">IVA</th><th>Estado IVA</th><th>Estado factura</th></tr></thead><tbody>{autonomosFiltered.slice().sort((a, b) => b.issueDate.localeCompare(a.issueDate)).map(invoice => <tr key={`${invoice.number}-${invoice.issueDate}`}><td><strong>{invoice.client}</strong><small>{invoice.clientId}</small></td><td>{invoice.number}</td><td>{new Date(`${invoice.issueDate}T12:00:00`).toLocaleDateString('es-ES')}</td><td className="amount-cell">{money(invoice.billed)}</td><td className="amount-cell">{money(invoice.irpf)}</td><td className="amount-cell">{money(invoice.iva)}</td><td><span className={`type-tag ${/pagad/i.test(invoice.ivaStatus) ? 'income' : ''}`}>{invoice.ivaStatus || 'Pendiente'}</span></td><td><span className={`type-tag ${/pagad/i.test(invoice.invoiceStatus) ? 'income' : ''}`}>{invoice.invoiceStatus || 'Pendiente'}</span></td></tr>)}</tbody></table></div>
             {!autonomosFiltered.length && <div className="chart-empty">No hay facturas para el periodo seleccionado.</div>}
           </section>
           {status && <p className={status.startsWith('Actualizado') ? 'import-status success' : 'import-status'} role="status">{status}</p>}
