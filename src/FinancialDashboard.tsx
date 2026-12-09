@@ -1,11 +1,12 @@
 import { useState, type CSSProperties } from 'react';
-import { ChartNoAxesCombined, ExternalLink, LayoutDashboard, PiggyBank, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
+import { BriefcaseBusiness, ChartNoAxesCombined, ExternalLink, FileText, LayoutDashboard, PiggyBank, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
 type RowType = 'income' | 'contribution' | 'expense' | 'saving' | 'income-total' | 'expense-total' | 'other';
 type SheetRow = { label: string; rowNumber: number; type: RowType; values: number[] };
-type View = 'resumen' | 'anual' | 'categorias' | 'ahorros';
-type AppsScriptPayload = { values?: (string | number | boolean)[][]; years?: number[]; sheetName?: string; error?: string };
+type View = 'resumen' | 'anual' | 'categorias' | 'ahorros' | 'autonomos';
+type AppsScriptPayload = { values?: (string | number | boolean)[][]; years?: number[]; sheetName?: string; sheets?: Record<string, (string | number | boolean)[][]>; error?: string };
+type Invoice = { client: string; number: string; clientId: string; issueDate: string; collectionDate: string; billed: number; irpf: number; iva: number; paid: number; invoiceStatus: string; ivaStatus: string; ivaDueDate: string };
 type SavingsPosition = { name: string; amount: number };
 type SavingsGroup = { name: string; total: number; positions: SavingsPosition[] };
 
@@ -34,6 +35,29 @@ function parseAmount(value: string | number | boolean | undefined): number {
 
 function normalizeCell(value: string | number | boolean | undefined): string {
   return String(value ?? '').replace(/^\uFEFF/, '').trim().toLocaleLowerCase('es');
+}
+
+const normalizeHeader = (value: string | number | boolean | undefined) => normalizeCell(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const spanishMonths: Record<string, string> = { ene: '01', enero: '01', feb: '02', febrero: '02', mar: '03', marzo: '03', abr: '04', abril: '04', may: '05', mayo: '05', jun: '06', junio: '06', jul: '07', julio: '07', ago: '08', agosto: '08', sep: '09', sept: '09', septiembre: '09', oct: '10', octubre: '10', nov: '11', noviembre: '11', dic: '12', diciembre: '12' };
+function parseSpanishDate(value: string | number | boolean | undefined): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  const match = raw.toLocaleLowerCase('es').match(/(\d{1,2})\s+([a-záéíóú]+)\s+(\d{4})/);
+  if (!match) return '';
+  const month = spanishMonths[normalizeHeader(match[2])];
+  return month ? `${match[3]}-${month}-${match[1].padStart(2, '0')}` : '';
+}
+function parseInvoices(table: (string | number | boolean)[][]): Invoice[] {
+  const headerIndex = table.findIndex(row => row.map(normalizeHeader).filter(value => value === 'nombre del cliente' || value === 'total facturado' || value === 'factura num.').length >= 3);
+  if (headerIndex < 0) throw new Error('No encuentro la tabla de facturas. Revisa que incluya Nombre del cliente, Fecha de emisión y Total facturado.');
+  const header = table[headerIndex].map(normalizeHeader);
+  const find = (...names: string[]) => header.findIndex(value => names.includes(value));
+  const columns = { client: find('nombre del cliente'), number: find('factura num.', 'factura num', 'numero de factura'), clientId: find('id del cliente'), issueDate: find('fecha de emision'), collectionDate: find('fecha de cobro'), billed: find('total facturado'), irpf: find('impuesto (15%)', 'impuesto'), iva: find('iva'), paid: find('monto total pagado', 'total pagado'), invoiceStatus: find('estado de la factura'), ivaStatus: find('estado iva'), ivaDueDate: find('fecha pago iva') };
+  return table.slice(headerIndex + 1).map(row => ({
+    client: String(row[columns.client] ?? '').trim(), number: String(row[columns.number] ?? '').trim(), clientId: String(row[columns.clientId] ?? '').trim(), issueDate: parseSpanishDate(row[columns.issueDate]), collectionDate: parseSpanishDate(row[columns.collectionDate]), billed: parseAmount(row[columns.billed]), irpf: parseAmount(row[columns.irpf]), iva: parseAmount(row[columns.iva]), paid: parseAmount(row[columns.paid]), invoiceStatus: String(row[columns.invoiceStatus] ?? '').trim(), ivaStatus: String(row[columns.ivaStatus] ?? '').trim(), ivaDueDate: parseSpanishDate(row[columns.ivaDueDate]),
+  })).filter(invoice => invoice.client && invoice.issueDate);
 }
 
 function parseSheet(table: (string | number | boolean)[][]): SheetRow[] {
@@ -214,15 +238,36 @@ function fetchAppsScriptSavings(endpoint: string): Promise<AppsScriptPayload> {
   });
 }
 
+function fetchAppsScriptAutonomos(endpoint: string): Promise<AppsScriptPayload> {
+  if (isMobileBrowser()) return fetchAppsScriptThroughBridge(endpoint, { sheet: 'autonomos' });
+  return new Promise((resolve, reject) => {
+    const callbackName = `__franelaSheet_${crypto.randomUUID().replace(/-/g, '_')}`;
+    const script = document.createElement('script');
+    const callbacks = window as unknown as Record<string, (payload: AppsScriptPayload) => void>;
+    const finish = (error?: Error, data?: AppsScriptPayload) => { window.clearTimeout(timeout); delete callbacks[callbackName]; script.remove(); if (error) reject(error); else if (!data) reject(new Error('Apps Script devolvió una respuesta vacía.')); else resolve(data); };
+    const timeout = window.setTimeout(() => finish(new Error('Apps Script no respondió al leer AUTÓNOMOS.')), 30000);
+    callbacks[callbackName] = data => finish(undefined, data);
+    script.onerror = () => finish(new Error('Google no pudo cargar AUTÓNOMOS. Publica la versión actual de Code.gs en la Web App.'));
+    script.async = true;
+    const url = new URL(endpoint);
+    url.searchParams.set('mode', 'data'); url.searchParams.set('sheet', 'autonomos'); url.searchParams.set('parentOrigin', window.location.origin); url.searchParams.set('callback', callbackName); url.searchParams.set('_', String(Date.now()));
+    script.src = url.toString(); document.head.appendChild(script);
+  });
+}
+
 export default function FinancialDashboard() {
   const [rows, setRows] = useState<SheetRow[]>([]);
   const [savingsGroups, setSavingsGroups] = useState<SavingsGroup[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [autonomosLoaded, setAutonomosLoaded] = useState(false);
   const [year, setYear] = useState(new Date().getFullYear());
   const [selectedYears, setSelectedYears] = useState<number[]>([new Date().getFullYear()]);
   const [rowsByYear, setRowsByYear] = useState<Record<number, SheetRow[]>>({});
   const [availableYears, setAvailableYears] = useState<number[]>([]);
   const [view, setView] = useState<View>('resumen');
   const [monthIndex, setMonthIndex] = useState(9);
+  const [autonomosYear, setAutonomosYear] = useState(new Date().getFullYear());
+  const [autonomosMonth, setAutonomosMonth] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
@@ -287,8 +332,12 @@ export default function FinancialDashboard() {
   const spending = rows.filter(item => item.type === 'expense' && (item.values[monthIndex] ?? 0) !== 0)
     .map((item, index) => ({ name: item.label, value: item.values[monthIndex], fill: colors[index % colors.length] }))
     .sort((a, b) => b.value - a.value);
-  const pageTitle = view === 'resumen' ? 'Resumen mensual' : view === 'anual' ? 'Resumen anual' : view === 'ahorros' ? 'Ahorros' : 'Categorías';
+  const pageTitle = view === 'resumen' ? 'Resumen mensual' : view === 'anual' ? 'Resumen anual' : view === 'ahorros' ? 'Ahorros' : view === 'autonomos' ? 'Autónomos' : 'Categorías';
   const totalSavings = savingsGroups.reduce((total, group) => total + group.total, 0);
+
+  const autonomosYears = Array.from(new Set(invoices.map(invoice => Number(invoice.issueDate.slice(0, 4))))).sort((a, b) => b - a);
+  const autonomosFiltered = invoices.filter(invoice => Number(invoice.issueDate.slice(0, 4)) === autonomosYear && (autonomosMonth === 'all' || invoice.issueDate.slice(5, 7) === autonomosMonth));
+  const autonomosTotals = autonomosFiltered.reduce((total, invoice) => ({ billed: total.billed + invoice.billed, paid: total.paid + (/pagad/i.test(invoice.invoiceStatus) ? invoice.billed : 0), irpf: total.irpf + invoice.irpf, iva: total.iva + invoice.iva }), { billed: 0, paid: 0, irpf: 0, iva: 0 });
 
   const categoryNames = Array.from(new Set(Object.values(rowsByYear).flatMap(yearRows => yearRows.filter(item => item.type === 'expense').map(item => item.label))));
   const activeCategory = categoryNames.includes(selectedCategory) ? selectedCategory : categoryNames[0] ?? '';
@@ -357,6 +406,25 @@ export default function FinancialDashboard() {
     } finally { setLoading(false); }
   }
 
+  async function syncAutonomos() {
+    if (!appsScriptUrl) return;
+    setLoading(true); setStatus('');
+    try {
+      const payload = await fetchAppsScriptAutonomos(appsScriptUrl);
+      if (payload.error) throw new Error(payload.error);
+      const tables = Object.entries(payload.sheets ?? {});
+      const invoiceSheet = tables.find(([name, values]) => /factur|invoice/i.test(name) || values.some(row => row.map(normalizeHeader).includes('nombre del cliente')));
+      if (!invoiceSheet) throw new Error('No encuentro la pestaña con la tabla de facturas en la spreadsheet de autónomos.');
+      const parsed = parseInvoices(invoiceSheet[1]);
+      setInvoices(parsed); setAutonomosLoaded(true);
+      const firstYear = Number(parsed[0]?.issueDate.slice(0, 4));
+      if (Number.isFinite(firstYear)) setAutonomosYear(firstYear);
+      setStatus(`Actualizado desde ${invoiceSheet[0]} · ${parsed.length} facturas leídas.`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'No se pudo leer la hoja de autónomos.');
+    } finally { setLoading(false); }
+  }
+
   async function toggleYear(selectedYear: number) {
     if (selectedYears.includes(selectedYear)) {
       if (selectedYears.length > 1) setSelectedYears(previous => previous.filter(item => item !== selectedYear));
@@ -422,16 +490,21 @@ export default function FinancialDashboard() {
         <button className={view === 'anual' ? 'selected' : ''} onClick={() => setView('anual')}><ChartNoAxesCombined size={18}/>Resumen anual</button>
         <button className={view === 'categorias' ? 'selected' : ''} onClick={() => setView('categorias')}><ChartNoAxesCombined size={18}/>Categorías</button>
         <button className={view === 'ahorros' ? 'selected' : ''} onClick={() => { setView('ahorros'); if (!savingsGroups.length) void syncSavings(); }}><PiggyBank size={18}/>Ahorros</button>
+        <button className={view === 'autonomos' ? 'selected' : ''} onClick={() => { setView('autonomos'); if (!autonomosLoaded) void syncAutonomos(); }}><BriefcaseBusiness size={18}/>Autónomos</button>
       </nav>
       <div className="side-source"><span className={`source-led ${loading ? 'syncing' : status.includes('Actualizada') ? 'connected' : status ? 'disconnected' : ''}`}/><div><strong>Hoja financiera</strong><small>{loading ? 'Sincronizando…' : status.includes('Actualizada') ? 'Conectada a Google Sheets' : 'Datos en memoria de sesión'}</small></div></div>
     </aside>
 
     <main className="finance-main">
-      <header className="finance-topbar"><span>Finanzas personales <span>/</span> {pageTitle}</span><span className="topbar-date">HOJA <strong>GASTOS {year}</strong></span></header>
+      <header className="finance-topbar"><span>Finanzas personales <span>/</span> {pageTitle}</span><span className="topbar-date">HOJA <strong>{view === 'autonomos' ? `AUTÓNOMOS ${autonomosYear}` : `GASTOS ${year}`}</strong></span></header>
       <div className={`finance-content ${view === 'ahorros' ? 'savings-page' : ''}`}>
         <section className="finance-heading">
-          <div><span className="overline">FRANELA · CONTROL DEL HOGAR</span><h1>{pageTitle}</h1><p>{view === 'anual' ? `Totales y distribución de GASTOS ${year}.` : view === 'categorias' ? 'Compara el gasto por categoría y su evolución.' : view === 'ahorros' ? 'Patrimonio, titulares y posiciones de ahorro.' : 'Una lectura sencilla de vuestro dinero, mes a mes.'}</p></div>
-          {view !== 'ahorros' && <div className="period-controls">
+          <div><span className="overline">FRANELA · {view === 'autonomos' ? 'GESTIÓN PROFESIONAL' : 'CONTROL DEL HOGAR'}</span><h1>{pageTitle}</h1><p>{view === 'anual' ? `Totales y distribución de GASTOS ${year}.` : view === 'categorias' ? 'Compara el gasto por categoría y su evolución.' : view === 'ahorros' ? 'Patrimonio, titulares y posiciones de ahorro.' : view === 'autonomos' ? 'Facturación, impuestos y cobros a partir de la fecha de emisión.' : 'Una lectura sencilla de vuestro dinero, mes a mes.'}</p></div>
+          {view === 'autonomos' ? <div className="period-controls">
+            <label className="month-control"><span>AÑO</span><select aria-label="Año de autónomos" value={autonomosYear} onChange={event => setAutonomosYear(Number(event.target.value))}>{autonomosYears.map(optionYear => <option key={optionYear} value={optionYear}>{optionYear}</option>)}</select></label>
+            <label className="month-control"><span>MES</span><select aria-label="Mes de autónomos" value={autonomosMonth} onChange={event => setAutonomosMonth(event.target.value)}><option value="all">Todo el año</option>{months.map((name, index) => <option key={name} value={String(index + 1).padStart(2, '0')}>{name.charAt(0).toLocaleUpperCase('es') + name.slice(1)}</option>)}</select></label>
+            <button className="icon-btn" aria-label="Actualizar autónomos" title="Actualizar autónomos" onClick={() => void syncAutonomos()} disabled={loading}><RefreshCw size={16} className={loading ? 'spin' : ''}/></button>
+          </div> : view !== 'ahorros' && <div className="period-controls">
             {view === 'anual' ? <label className="month-control"><span>AÑO</span><select aria-label="Año del resumen anual" value={year} onChange={event => void syncSheet(Number(event.target.value))}>{availableYears.map(optionYear => <option key={optionYear} value={optionYear}>GASTOS {optionYear}</option>)}</select></label> : <>
               <details className="multi-filter"><summary>{selectedYears.length} {selectedYears.length === 1 ? 'año' : 'años'}</summary><div className="multi-options" aria-label="Seleccionar hojas anuales">{Array.from(new Set([...availableYears, ...selectedYears])).sort((a, b) => a - b).map(optionYear => <label key={optionYear}><input type="checkbox" checked={selectedYears.includes(optionYear)} onChange={() => void toggleYear(optionYear)}/><span>GASTOS {optionYear}</span></label>)}</div></details>
               {view !== 'categorias' && <label className="month-control"><span>MES</span><select aria-label="Mes del resumen" value={monthIndex} onChange={event => setMonthIndex(Number(event.target.value))}>{months.map((name, index) => <option key={name} value={index}>{name.charAt(0).toLocaleUpperCase('es') + name.slice(1)}</option>)}</select></label>}
@@ -439,7 +512,21 @@ export default function FinancialDashboard() {
           </div>}
         </section>
 
-        {view === 'ahorros' ? <>
+        {view === 'autonomos' ? <>
+          <section className="finance-kpis autonomos-kpis" aria-label="Indicadores de autónomos">
+            <article className="kpi autonomos-kpi autonomos-billed"><div className="kpi-label"><span>Total facturado</span><FileText size={17}/></div><strong>{money(autonomosTotals.billed)}</strong><small>{autonomosFiltered.length} facturas · base imponible</small></article>
+            <article className="kpi autonomos-kpi autonomos-paid"><div className="kpi-label"><span>Total cobrado</span><TrendingUp size={17}/></div><strong>{money(autonomosTotals.paid)}</strong><small>Facturas con estado Pagado</small></article>
+            <article className="kpi autonomos-kpi autonomos-pending"><div className="kpi-label"><span>Pendiente de cobro</span><TrendingDown size={17}/></div><strong>{money(autonomosTotals.billed - autonomosTotals.paid)}</strong><small>Facturado menos cobrado</small></article>
+            <article className="kpi autonomos-kpi autonomos-tax"><div className="kpi-label"><span>IRPF retenido</span><BriefcaseBusiness size={17}/></div><strong>{money(autonomosTotals.irpf)}</strong><small>Impuesto de las facturas</small></article>
+            <article className="kpi autonomos-kpi autonomos-vat"><div className="kpi-label"><span>IVA repercutido</span><FileText size={17}/></div><strong>{money(autonomosTotals.iva)}</strong><small>IVA de las facturas</small></article>
+          </section>
+          <section className="finance-panel autonomos-table-panel">
+            <div className="panel-title"><div><span className="overline">FACTURAS · {autonomosMonth === 'all' ? `AÑO ${autonomosYear}` : `${months[Number(autonomosMonth) - 1].toLocaleUpperCase('es')} ${autonomosYear}`}</span><h2>Detalle de facturas</h2></div><span className="row-count">{autonomosFiltered.length} registros</span></div>
+            <div className="detail-table-wrap"><table className="detail-table autonomos-table"><thead><tr><th>Cliente</th><th>Factura</th><th>Emisión</th><th className="amount-cell">Facturado</th><th className="amount-cell">IRPF</th><th className="amount-cell">IVA</th><th>Estado</th></tr></thead><tbody>{autonomosFiltered.slice().sort((a, b) => b.issueDate.localeCompare(a.issueDate)).map(invoice => <tr key={`${invoice.number}-${invoice.issueDate}`}><td><strong>{invoice.client}</strong><small>{invoice.clientId}</small></td><td>{invoice.number}</td><td>{new Date(`${invoice.issueDate}T12:00:00`).toLocaleDateString('es-ES')}</td><td className="amount-cell">{money(invoice.billed)}</td><td className="amount-cell">{money(invoice.irpf)}</td><td className="amount-cell">{money(invoice.iva)}</td><td><span className={`type-tag ${/pagad/i.test(invoice.invoiceStatus) ? 'income' : ''}`}>{invoice.invoiceStatus || 'Pendiente'}</span></td></tr>)}</tbody></table></div>
+            {!autonomosFiltered.length && <div className="chart-empty">No hay facturas para el periodo seleccionado.</div>}
+          </section>
+          {status && <p className={status.startsWith('Actualizado') ? 'import-status success' : 'import-status'} role="status">{status}</p>}
+        </> : view === 'ahorros' ? <>
           <section className="savings-overview" aria-label="Resumen del patrimonio ahorrado">
             <article className="savings-total"><span className="overline">PATRIMONIO TOTAL</span><strong>{money(totalSavings)}</strong><small>Suma de todas las posiciones</small></article>
             {savingsGroups.map((group, index) => <article className="savings-owner" key={group.name}><i className="savings-owner-mark" style={{ background: colors[index % colors.length] }}/><div><span>{group.name}</span><strong>{money(group.total)}</strong><div className="savings-owner-positions">{group.positions.filter(position => !(/conjunto/i.test(group.name) && /^(total|total liquido|total acciones)$/i.test(position.name.trim()))).map(position => <div key={`${group.name}-${position.name}`}><span>{position.name}</span><b>{money(position.amount)}</b></div>)}</div></div><small>{totalSavings ? `${(group.total / totalSavings * 100).toLocaleString('es-ES', { maximumFractionDigits: 1 })}%` : '0 %'}</small></article>)}

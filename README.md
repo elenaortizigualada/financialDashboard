@@ -22,7 +22,7 @@ El acceso se realiza mediante una Web App de Google Apps Script vinculada a la s
 
 1. Asegúrate de que cada pestaña anual se llame exactamente `GASTOS 2025`, `GASTOS 2026`, etc. (el nombre no distingue mayúsculas/minúsculas).
 2. Abre la spreadsheet y selecciona **Extensiones → Apps Script**.
-3. Copia `apps-script/Code.gs` en el editor. Crea también un archivo HTML llamado `Bridge` y pega `apps-script/Bridge.html`.
+3. Copia `apps-script/Code.gs` en el editor. Crea también un archivo HTML llamado `Bridge` y pega `apps-script/Bridge.html`. El `Code.gs` actual lee la hoja del hogar y la spreadsheet de autónomos `1bTM4EvRwX0XrZZn1yuUs7cMXaGIOjjJk_KNv8fnyq5E`.
 4. En `Code.gs`, añade los emails exactos que podrán ver los datos a `ALLOWED_EMAILS`. La lista está vacía por defecto y, por seguridad, no autoriza a nadie hasta que la rellenes:
 
 ```js
@@ -41,7 +41,7 @@ VITE_GOOGLE_APPS_SCRIPT_URL=https://script.google.com/macros/s/ID_DEL_DESPLIEGUE
 
 Al entrar en el dashboard, pulsa **Autorizar con Google Workspace** y completa el consentimiento de Apps Script en la pestaña nueva. La lectura de datos usa JSONP en el dashboard, sin ventanas emergentes. Los datos permanecen solo en memoria mientras esté abierta la sesión.
 
-Si el administrador de Workspace bloquea las implementaciones de Apps Script para usuarios del dominio, tendrá que habilitarlas. Tras cambiar `ALLOWED_EMAILS` o copiar los archivos actuales `Code.gs` y `Bridge.html`, crea una nueva versión en **Implementar → Gestionar implementaciones → Editar → Nueva versión**. El dashboard necesita que `/exec` sirva el `Code.gs` con respuesta JSONP que incluya `sheetName`; rechazará la respuesta si no confirma exactamente `GASTOS YYYY`, en vez de mostrar otra pestaña por error.
+Si el administrador de Workspace bloquea las implementaciones de Apps Script para usuarios del dominio, tendrá que habilitarlas. Tras cambiar `ALLOWED_EMAILS` o copiar los archivos actuales `Code.gs` y `Bridge.html`, crea una nueva versión en **Implementar → Gestionar implementaciones → Editar → Nueva versión**. El dashboard usa JSONP para `GASTOS YYYY` y devuelve todas las pestañas para localizar la tabla de facturas de autónomos.
 
 ## Compilación
 

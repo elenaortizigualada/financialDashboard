@@ -32,6 +32,8 @@
         const onFailure = error => sendToDashboard({ error: error && error.message ? error.message : 'No se pudo leer la spreadsheet.' });
         if (sheet === 'savings') {
           google.script.run.withSuccessHandler(sendToDashboard).withFailureHandler(onFailure).getSavingsData();
+        } else if (sheet === 'autonomos') {
+          google.script.run.withSuccessHandler(sendToDashboard).withFailureHandler(onFailure).getAutonomosData();
         } else {
           google.script.run
             .withSuccessHandler(data => google.script.run

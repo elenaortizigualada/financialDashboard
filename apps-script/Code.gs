@@ -1,4 +1,5 @@
 const SPREADSHEET_ID = '1guiYQ_gslGv325ttmCwve0y-G-h0tXssC-CHdVb-WuA';
+const AUTONOMOS_SPREADSHEET_ID = '1bTM4EvRwX0XrZZn1yuUs7cMXaGIOjjJk_KNv8fnyq5E';
 const ALLOWED_EMAILS = ['elenaortizigualada@gmail.com', 'franjp17@gmail.com'];
 const ALLOWED_APP_ORIGINS = [
   'https://financial-dashboard-alpha-lilac.vercel.app',
@@ -59,6 +60,15 @@ function doGet(event) {
         return createJsonpResponse(callback, { error: message });
       }
     }
+    if (params.sheet === 'autonomos') {
+      try {
+        assertAllowedUser();
+        return createJsonpResponse(callback, getAutonomosData());
+      } catch (error) {
+        const message = error && error.message ? error.message : 'No se pudo leer la hoja de autónomos.';
+        return createJsonpResponse(callback, { error: message });
+      }
+    }
     const year = Number(params.year);
     if (!Number.isInteger(year) || year < 2000 || year > 2200) {
       return createJsonpResponse(callback, { error: 'El año solicitado no es válido.' });
@@ -76,6 +86,19 @@ function doGet(event) {
   }
 
   return HtmlService.createHtmlOutput('Solicitud no válida.');
+}
+
+function getAutonomosData() {
+  const spreadsheet = SpreadsheetApp.openById(AUTONOMOS_SPREADSHEET_ID);
+  const sheets = {};
+  spreadsheet.getSheets().forEach(sheet => {
+    const lastRow = sheet.getLastRow();
+    const lastColumn = Math.min(Math.max(sheet.getLastColumn(), 1), 20);
+    sheets[sheet.getName()] = lastRow
+      ? sheet.getRange(1, 1, lastRow, lastColumn).getDisplayValues()
+      : [];
+  });
+  return { sheets };
 }
 
 function createJsonpResponse(callback, payload) {
