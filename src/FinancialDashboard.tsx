@@ -373,18 +373,36 @@ export default function FinancialDashboard() {
   async function syncSheet(requestedYear = year) {
     if (!appsScriptUrl) return;
     setYear(requestedYear); setLoading(true); setStatus('');
+    let householdMessage = '';
+    let autonomosMessage = '';
     try {
       const { parsed, payload } = await loadYearData(requestedYear);
       setAvailableYears(payload.years ?? []);
       setRows(parsed);
       setRowsByYear(previous => ({ ...previous, [requestedYear]: parsed }));
       setSelectedYears(previous => previous.includes(requestedYear) ? previous : [...previous, requestedYear]);
-      setStatus(`Actualizada desde ${payload.sheetName} · ${parsed.length} filas leídas.`);
+      householdMessage = `Gastos: ${payload.sheetName} · ${parsed.length} filas`;
     } catch (error) {
-      const reason = error instanceof Error ? error.message : 'No se pudo conectar con Google Sheets.';
-      setStatus(reason);
+      householdMessage = `Gastos no cargados: ${error instanceof Error ? error.message : 'no se pudo conectar con Google Sheets.'}`;
       setRows([]);
-    } finally { setLoading(false); }
+    }
+    try {
+      const payload = await fetchAppsScriptAutonomos(appsScriptUrl);
+      if (payload.error) throw new Error(payload.error);
+      const tables = Object.entries(payload.sheets ?? {});
+      const invoiceSheet = tables.find(([name, values]) => /factur|invoice/i.test(name) || values.some(row => row.map(normalizeHeader).includes('nombre del cliente')));
+      if (!invoiceSheet) throw new Error('No encuentro la pestaña FACTURAS en la spreadsheet de autónomos.');
+      const parsed = parseInvoices(invoiceSheet[1]);
+      setInvoices(parsed);
+      setAutonomosLoaded(true);
+      autonomosMessage = `Facturas: ${invoiceSheet[0]} · ${parsed.length} registros`;
+    } catch (error) {
+      setInvoices([]);
+      setAutonomosLoaded(false);
+      autonomosMessage = `Facturas no cargadas: ${error instanceof Error ? error.message : 'no se pudo conectar con la spreadsheet.'}`;
+    }
+    setStatus(`${householdMessage} · ${autonomosMessage}`);
+    setLoading(false);
   }
 
   async function syncSavings() {
@@ -465,7 +483,7 @@ export default function FinancialDashboard() {
     setStatus('Completa el inicio de sesión y acepta el acceso de Apps Script en la pestaña nueva. Después vuelve aquí y carga la hoja.');
   }
 
-  if (rows.length === 0) return <main className="google-gate">
+  if (rows.length === 0 && !autonomosLoaded) return <main className="google-gate">
     <section className="google-gate-panel">
       <a className="finance-brand gate-brand" href="#inicio"><span className="brand-symbol">f</span><span>Franela<small>FINANZAS DE CASA</small></span></a>
       <span className="overline">ACCESO PRIVADO</span>
