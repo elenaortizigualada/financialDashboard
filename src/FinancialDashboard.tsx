@@ -17,9 +17,6 @@ declare global {
 
 const months = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const statementRows = { jointContribution: 2, franContribution: 7, elenaContribution: 8, elenaInvestment: 9, elenaSavings: 10, jointSavings: 11, expenseTotal: 13, incomeTotal: 46 };
-const annualInvestmentRows = [5, 6];
-const annualSavingsRows = [7, 8, 9];
-const annualExpenseRows = [11, 12, 13];
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/1guiYQ_gslGv325ttmCwve0y-G-h0tXssC-CHdVb-WuA/edit';
 const appsScriptUrl = import.meta.env.VITE_GOOGLE_APPS_SCRIPT_URL?.trim() ?? '';
 const colors = ['#187c68', '#e49b38', '#4f83c2', '#b86855', '#8b78ad', '#6d9f86', '#d2769a', '#87949b', '#c2a64d', '#5eaaa6', '#9a6d54', '#7391b6'];
@@ -39,6 +36,9 @@ function normalizeCell(value: string | number | boolean | undefined): string {
 }
 
 const normalizeHeader = (value: string | number | boolean | undefined) => normalizeCell(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const normalizeLabel = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es').trim();
+const isInvestmentLabel = (value: string) => /invers|invertid/.test(normalizeLabel(value));
+const isContributionLabel = (value: string) => /cuenta\s+conjunta|aportaci[oó]n\s+(conjunta|fran|elena)|^(fran|elena)$/.test(normalizeLabel(value));
 const spanishMonths: Record<string, string> = { ene: '01', enero: '01', feb: '02', febrero: '02', mar: '03', marzo: '03', abr: '04', abril: '04', may: '05', mayo: '05', jun: '06', junio: '06', jul: '07', julio: '07', ago: '08', agosto: '08', sep: '09', sept: '09', septiembre: '09', oct: '10', octubre: '10', nov: '11', noviembre: '11', dic: '12', diciembre: '12' };
 function parseSpanishDate(value: string | number | boolean | undefined): string {
   const raw = String(value ?? '').trim();
@@ -99,11 +99,14 @@ function parseSheet(table: (string | number | boolean)[][]): SheetRow[] {
     const record = table[rowIndex];
     const sheetRowNumber = rowIndex + 1;
     const label = String(record[0] ?? '').trim();
-    const normalized = label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
+    const normalized = normalizeLabel(label);
     if (!label) continue;
-    if (annualExpenseRows.includes(sheetRowNumber) || normalized === 'gastos') {
+    // Las filas de GASTOS 2027 no tienen por qué conservar la posición de las
+    // hojas anteriores. La etiqueta es la fuente de verdad; los números solo
+    // se mantienen como compatibilidad con el formato antiguo.
+    if (/^gastos?(?:\s+totales?)?$/.test(normalized)) {
       section = 'expense';
-      rows.push({ label, rowNumber: sheetRowNumber, type: sheetRowNumber === statementRows.expenseTotal && normalized === 'gastos' ? 'expense-total' : 'expense', values: monthColumns.map(index => parseAmount(record[index])) });
+      rows.push({ label, rowNumber: sheetRowNumber, type: 'expense-total', values: monthColumns.map(index => parseAmount(record[index])) });
       continue;
     }
     if (normalized === 'sobra') { section = 'other'; continue; }
@@ -115,11 +118,11 @@ function parseSheet(table: (string | number | boolean)[][]): SheetRow[] {
       rows.push({ label, rowNumber: sheetRowNumber, type: 'income-total', values: monthColumns.map(index => parseAmount(record[index])) });
       continue;
     }
-    if ([statementRows.jointContribution, statementRows.franContribution, statementRows.elenaContribution].includes(sheetRowNumber)) {
+    if (isContributionLabel(label) || [statementRows.jointContribution, statementRows.franContribution, statementRows.elenaContribution].includes(sheetRowNumber)) {
       rows.push({ label, rowNumber: sheetRowNumber, type: 'contribution', values: monthColumns.map(index => parseAmount(record[index])) });
       continue;
     }
-    const isSavingsRow = annualInvestmentRows.includes(sheetRowNumber) || annualSavingsRows.includes(sheetRowNumber) || [statementRows.elenaInvestment, statementRows.elenaSavings, statementRows.jointSavings].includes(sheetRowNumber) || normalized.startsWith('ahorro') || /invers|invertid/.test(normalized);
+    const isSavingsRow = normalized.startsWith('ahorro') || isInvestmentLabel(label);
     const type: RowType = isSavingsRow ? 'saving' : section === 'expense' ? 'expense' : section === 'income' ? 'income' : 'other';
     if (type !== 'other') rows.push({ label, rowNumber: sheetRowNumber, type, values: monthColumns.map(index => parseAmount(record[index])) });
   }
@@ -298,39 +301,40 @@ export default function FinancialDashboard() {
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const monthlyRowsValue = (rowNumbers: number[], selectedMonth: number) => rowNumbers.reduce((total, rowNumber) => total + (rows.find(item => item.rowNumber === rowNumber)?.values[selectedMonth] ?? 0), 0);
-  const monthlyBreakdown = (rowNumbers: number[]) => rowNumbers
-    .map(rowNumber => rows.find(item => item.rowNumber === rowNumber))
-    .filter((row): row is SheetRow => Boolean(row))
+  const expenseRows = rows.filter(item => item.type === 'expense');
+  const savingRows = rows.filter(item => item.type === 'saving');
+  const investmentRows = savingRows.filter(item => isInvestmentLabel(item.label));
+  const savingsOnlyRows = savingRows.filter(item => !isInvestmentLabel(item.label));
+  const expenseTotal = rows.find(item => item.type === 'expense-total');
+  const monthlyRowsValue = (selectedRows: SheetRow[], selectedMonth: number) => selectedRows.reduce((total, row) => total + (row.values[selectedMonth] ?? 0), 0);
+  const monthlyExpenseValue = (selectedMonth: number) => expenseTotal?.values[selectedMonth] ?? monthlyRowsValue(expenseRows, selectedMonth);
+  const monthlyBreakdown = (selectedRows: SheetRow[]) => selectedRows
     .map(row => ({ label: row.label, amount: row.values[monthIndex] ?? 0 }));
   const income = getValue(rows, 'income-total', monthIndex);
-  const expenses = monthlyRowsValue(annualExpenseRows, monthIndex);
-  const savings = monthlyRowsValue(annualSavingsRows, monthIndex);
-  const investment = monthlyRowsValue(annualInvestmentRows, monthIndex);
-  const monthlyExpenseBreakdown = monthlyBreakdown(annualExpenseRows);
-  const monthlySavingsBreakdown = monthlyBreakdown(annualSavingsRows);
-  const monthlyInvestmentBreakdown = monthlyBreakdown(annualInvestmentRows);
+  const expenses = monthlyExpenseValue(monthIndex);
+  const savings = monthlyRowsValue(savingsOnlyRows, monthIndex);
+  const investment = monthlyRowsValue(investmentRows, monthIndex);
+  const monthlyExpenseBreakdown = monthlyBreakdown(expenseRows);
+  const monthlySavingsBreakdown = monthlyBreakdown(savingsOnlyRows);
+  const monthlyInvestmentBreakdown = monthlyBreakdown(investmentRows);
   const monthlyPercent = (value: number, total: number) => total ? value / total * 100 : 0;
+  const contributionValue = (person: 'conjunta' | 'fran' | 'elena', fallbackRowNumber: number) => {
+    const match = rows.find(row => row.type === 'contribution' && normalizeLabel(row.label).includes(person));
+    return match?.values[monthIndex] ?? rows.find(row => row.rowNumber === fallbackRowNumber)?.values[monthIndex] ?? 0;
+  };
   const incomeContributions = [
-    { label: 'Cuenta conjunta', rowNumber: statementRows.jointContribution },
-    { label: 'Fran', rowNumber: statementRows.franContribution },
-    { label: 'Elena', rowNumber: statementRows.elenaContribution },
-  ].map(item => ({ ...item, amount: rows.find(row => row.rowNumber === item.rowNumber)?.values[monthIndex] ?? 0 }));
+    { label: 'Cuenta conjunta', rowNumber: statementRows.jointContribution, person: 'conjunta' as const },
+    { label: 'Fran', rowNumber: statementRows.franContribution, person: 'fran' as const },
+    { label: 'Elena', rowNumber: statementRows.elenaContribution, person: 'elena' as const },
+  ].map(item => ({ ...item, amount: contributionValue(item.person, item.rowNumber) }));
   const annualIncome = months.reduce((total, _, index) => total + getValue(rows, 'income-total', index), 0);
   const annualRowValue = (rowNumber: number) => rows.find(item => item.rowNumber === rowNumber)?.values.reduce((sum, value) => sum + value, 0) ?? 0;
-  const annualInvestmentBreakdown = annualInvestmentRows
-    .map(rowNumber => rows.find(item => item.rowNumber === rowNumber))
-    .filter((row): row is SheetRow => Boolean(row))
-    .map(row => ({ label: row.label, amount: annualRowValue(row.rowNumber) }));
-  const annualSavingsBreakdown = annualSavingsRows
-    .map(rowNumber => rows.find(item => item.rowNumber === rowNumber))
-    .filter((row): row is SheetRow => Boolean(row))
-    .map(row => ({ label: row.label, amount: annualRowValue(row.rowNumber) }));
-  const annualExpenseBreakdown = annualExpenseRows
-    .map(rowNumber => rows.find(item => item.rowNumber === rowNumber))
-    .filter((row): row is SheetRow => Boolean(row))
-    .map(row => ({ label: row.label, amount: annualRowValue(row.rowNumber) }));
-  const annualExpenses = annualExpenseBreakdown.reduce((total, item) => total + item.amount, 0);
+  const annualInvestmentBreakdown = investmentRows.map(row => ({ label: row.label, amount: annualRowValue(row.rowNumber) }));
+  const annualSavingsBreakdown = savingsOnlyRows.map(row => ({ label: row.label, amount: annualRowValue(row.rowNumber) }));
+  const annualExpenseBreakdown = expenseRows.map(row => ({ label: row.label, amount: annualRowValue(row.rowNumber) }));
+  const annualExpenses = expenseTotal
+    ? expenseTotal.values.reduce((total, value) => total + value, 0)
+    : annualExpenseBreakdown.reduce((total, item) => total + item.amount, 0);
   const annualInvestment = annualInvestmentBreakdown.reduce((total, item) => total + item.amount, 0);
   const annualSavings = annualSavingsBreakdown.reduce((total, item) => total + item.amount, 0);
   const annualPercent = (value: number) => annualIncome ? value / annualIncome * 100 : 0;
@@ -340,16 +344,16 @@ export default function FinancialDashboard() {
   const monthlyChart = months.map((name, index) => ({
     name: name.slice(0, 3),
     ingresos: getValue(rows, 'income-total', index),
-    gastos: monthlyRowsValue(annualExpenseRows, index),
-    ahorro: monthlyRowsValue(annualSavingsRows, index),
-    inversion: monthlyRowsValue(annualInvestmentRows, index),
+    gastos: monthlyExpenseValue(index),
+    ahorro: monthlyRowsValue(savingsOnlyRows, index),
+    inversion: monthlyRowsValue(investmentRows, index),
   }));
   const yearlyChart = months.map((name, index) => ({
     name: name.slice(0, 3),
     ingresos: getValue(rows, 'income-total', index),
-    gastos: monthlyRowsValue(annualExpenseRows, index),
-    ahorro: monthlyRowsValue(annualSavingsRows, index),
-    inversion: monthlyRowsValue(annualInvestmentRows, index),
+    gastos: monthlyExpenseValue(index),
+    ahorro: monthlyRowsValue(savingsOnlyRows, index),
+    inversion: monthlyRowsValue(investmentRows, index),
   }));
   const annualSpending = rows.filter(item => item.type === 'expense')
     .map((item, index) => ({ name: item.label, value: item.values.reduce((sum, amount) => sum + amount, 0), fill: colors[index % colors.length] }))
@@ -402,7 +406,14 @@ export default function FinancialDashboard() {
 
   async function loadYearData(requestedYear: number) {
     const payload = await fetchAppsScriptSheet(appsScriptUrl, requestedYear);
-    if (payload.error) throw new Error(payload.error);
+    if (payload.error) {
+      // Aunque el año solicitado falle (por ejemplo, al entrar por primera
+      // vez en 2026 cuando ya se ha creado GASTOS 2027), Apps Script devuelve
+      // la lista de hojas disponibles. La conservamos para poder seleccionar
+      // el año correcto desde la pantalla de acceso.
+      if (payload.years?.length) setAvailableYears(payload.years);
+      throw new Error(payload.error);
+    }
     const expectedSheet = `GASTOS ${requestedYear}`;
     if (payload.sheetName?.trim().toLocaleLowerCase('es') !== expectedSheet.toLocaleLowerCase('es')) {
       throw new Error(`La Web App no confirma la pestaña ${expectedSheet}; actualiza Code.gs y despliega una nueva versión.`);
